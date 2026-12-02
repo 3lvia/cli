@@ -99,14 +99,77 @@ func TestRetryWhileHelmReleaseLocked(t *testing.T) {
 	}
 }
 
-func TestIsHelmOperationInProgress(t *testing.T) {
+func TestIsHelmReleaseConflict(t *testing.T) {
 	t.Parallel()
 
-	if !isHelmOperationInProgress(lockedOutput()) {
-		t.Error("expected locked output to be detected")
+	failed := func(stderr string) command.Output {
+		return command.Output{Error: errors.New("exit status 1"), Output: stderr}
 	}
 
-	if isHelmOperationInProgress(command.Output{Output: helmOperationInProgress}) {
-		t.Error("output without error must not be treated as locked")
+	testCases := []struct {
+		name   string
+		output command.Output
+		want   bool
+	}{
+		{
+			name:   "release locked by another operation",
+			output: lockedOutput(),
+			want:   true,
+		},
+		{
+			// Seen twice in onetime-web (2026-11-10 and 2026-11-14).
+			name:   "release already exists race",
+			output: failed("Error: UPGRADE FAILED: release: already exists\n"),
+			want:   true,
+		},
+		{
+			// Seen with Helm 4.3.0 when two first installs of a release race.
+			name:   "release already exists race without prefix",
+			output: failed("Error: release: already exists\n"),
+			want:   true,
+		},
+		{
+			// Seen when two deploys of onetime-web started 0.2 seconds apart.
+			name:   "release record read race",
+			output: failed(`Error: UPGRADE FAILED: secrets "sh.helm.release.v1.web.v1415" not found` + "\n"),
+			want:   true,
+		},
+		{
+			name: "release record write race",
+			output: failed(
+				`Error: UPGRADE FAILED: create: failed to create: secrets "sh.helm.release.v1.web.v1415" already exists` + "\n",
+			),
+			want: true,
+		},
+		{
+			name:   "release record race on first install",
+			output: failed(`Error: INSTALLATION FAILED: secrets "sh.helm.release.v1.web.v1" already exists` + "\n"),
+			want:   true,
+		},
+		{
+			name:   "missing application secret is not a race",
+			output: failed(`Error: UPGRADE FAILED: secrets "web-config" not found` + "\n"),
+			want:   false,
+		},
+		{
+			name:   "other upgrade error",
+			output: failed("Error: UPGRADE FAILED: template: invalid values\n"),
+			want:   false,
+		},
+		{
+			name:   "success output mentioning the message",
+			output: command.Output{Output: helmOperationInProgress},
+			want:   false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := isHelmReleaseConflict(testCase.output); got != testCase.want {
+				t.Errorf("isHelmReleaseConflict() = %v, want %v", got, testCase.want)
+			}
+		})
 	}
 }
