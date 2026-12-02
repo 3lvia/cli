@@ -18,13 +18,17 @@ const helmOperationInProgress = "another operation (install/upgrade/rollback) is
 // so close together that neither has marked the release as pending yet. Both
 // read the same last revision, and the second one then fails while reading or
 // writing the release record (a Secret named sh.helm.release.v1.<release>.v<n>).
-// Seen in practice:
+// Seen in practice (Helm 4.3.0, the version on the runners):
 //
 //	UPGRADE FAILED: release: already exists
 //	UPGRADE FAILED: secrets "sh.helm.release.v1.web.v1415" not found
+//	release: already exists (two first installs racing, no prefix)
+//
+// "release: already exists" is the storage driver's conflict error and only
+// happens in a race; installing over a name in use gives "cannot re-use a name".
 var helmReleaseStorageRace = regexp.MustCompile(
-	`(UPGRADE|INSTALLATION) FAILED: (release: already exists|` +
-		`.*secrets? "sh\.helm\.release\.v1\.[^"]+" (not found|already exists))`,
+	`release: already exists|` +
+		`(UPGRADE|INSTALLATION) FAILED: .*secrets? "sh\.helm\.release\.v1\.[^"]+" (not found|already exists)`,
 )
 
 const (
