@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/3lvia/cli/pkg/auth"
 	"github.com/3lvia/cli/pkg/command"
@@ -273,19 +274,26 @@ func Deploy(ctx context.Context, c *cli.Command) error {
 		useISSChart,
 	)
 
-	if helmDeployOutput := helmDeployCommand(
-		applicationName,
-		systemName,
-		helmValuesFile,
-		environment,
-		workloadType,
-		imageTag,
-		imageDigest,
-		repositoryName,
-		commitHash,
-		dryRun,
-		useISSChart,
-		nil,
+	if helmDeployOutput := retryWhileHelmReleaseLocked(
+		func() command.Output {
+			return helmDeployCommand(
+				applicationName,
+				systemName,
+				helmValuesFile,
+				environment,
+				workloadType,
+				imageTag,
+				imageDigest,
+				repositoryName,
+				commitHash,
+				dryRun,
+				useISSChart,
+				nil,
+			)
+		},
+		helmLockRetryInterval,
+		helmLockMaxWait,
+		time.Sleep,
 	); command.IsError(helmDeployOutput) {
 		if !dryRun {
 			// If the deployment failed, we still want to post the Grafana annotation,
