@@ -117,6 +117,12 @@ func TestIsHelmReleaseConflict(t *testing.T) {
 			want:   true,
 		},
 		{
+			// Seen twice in onetime-web (2026-11-10 and 2026-11-14).
+			name:   "release already exists race",
+			output: failed("Error: UPGRADE FAILED: release: already exists\n"),
+			want:   true,
+		},
+		{
 			// Seen when two deploys of onetime-web started 0.2 seconds apart.
 			name:   "release record read race",
 			output: failed(`Error: UPGRADE FAILED: secrets "sh.helm.release.v1.web.v1415" not found` + "\n"),
