@@ -49,6 +49,7 @@ func helmValueArgs(
 	repositoryName string,
 	commitHash string,
 	imageTag string,
+	imageDigest string,
 ) []string {
 	args := []string{
 		"--set-string",
@@ -61,6 +62,10 @@ func helmValueArgs(
 
 	if imageTag != "" {
 		args = append(args, "--set-string", "image.tag="+imageTag)
+	}
+
+	if imageDigest != "" {
+		args = append(args, "--set-string", "image.digest="+imageDigest)
 	}
 
 	return args
@@ -97,11 +102,7 @@ func helmDeployCommand(
 		applicationName,
 		chart,
 	)
-	cmd.Args = append(cmd.Args, helmValueArgs(environment, repositoryName, commitHash, imageTag)...)
-
-	if imageDigest != "" {
-		cmd.Args = append(cmd.Args, "--set-string", "image.digest="+imageDigest)
-	}
+	cmd.Args = append(cmd.Args, helmValueArgs(environment, repositoryName, commitHash, imageTag, imageDigest)...)
 
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		cmd.Args = append(cmd.Args, "--set-string", "labels.deployedBy=github-actions")
@@ -123,6 +124,7 @@ func helmTemplateCommand(
 	environment string,
 	workloadType string,
 	imageTag string,
+	imageDigest string,
 	repositoryName string,
 	commitHash string,
 	useISSChart bool,
@@ -143,7 +145,7 @@ func helmTemplateCommand(
 		applicationName,
 		chart,
 	)
-	cmd.Args = append(cmd.Args, helmValueArgs(environment, repositoryName, commitHash, imageTag)...)
+	cmd.Args = append(cmd.Args, helmValueArgs(environment, repositoryName, commitHash, imageTag, imageDigest)...)
 
 	return command.Run(*cmd, runOptions)
 }

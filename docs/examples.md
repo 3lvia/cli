@@ -57,6 +57,58 @@ See [here](configuration.md) for more information.
 3lv build -G my-cool-application
 ```
 
+## Deploy
+
+### Keep deployment-history markers in ACR (opt-in)
+
+In GitHub Actions, add these options to the usual `3lv deploy` arguments:
+
+```bash
+3lv deploy --set-deployed-tags --acr-identity-file "$RUNNER_TEMP/image-digest-download/acr-identity.json" \
+  --system-name core --environment test --runtime-cloud-provider aks \
+  --helm-values-file CI/values.yaml --image-tag "$IMAGE_TAG" demo-api
+```
+
+`--set-deployed-tags` defaults to `false` (`3LV_SET_DEPLOYED_TAGS`). With it disabled,
+no additional ACR identity, metadata or registry writes are required.
+It supports AKS/GKE and `containerregistryelvia.azurecr.io` only, with build tags
+`<full-commit-SHA>-<run-number>`. The rendered main container determines the image repository.
+Before Helm deployment, the CLI requires a valid digest: either `--image-digest`,
+the digest already in the rendered image, or a successful lookup using the separate ACR identity.
+This strict lookup applies even with `--resolve-image-digest=false`.
+The CLI checks the pinned chart output before deployment. For older charts that
+ignore `image.digest`, it supplies `image.tag=<build-tag>@<digest>` instead;
+the workload image must still render as `<repository>:<build-tag>@<digest>`.
+
+The Build action's `acr-identity.json` supplies `clientId` and optional `tenantId`.
+Alternatively, pass `--acr-client-id`; an explicit client ID overrides metadata.
+`--acr-tenant-id` defaults to Elvia's tenant and `--acr-subscription-id` to the
+production runtime subscription containing ACR. All four ACR options also accept
+`3LV_ACR_CLIENT_ID`, `3LV_ACR_TENANT_ID`, `3LV_ACR_SUBSCRIPTION_ID` and
+`3LV_ACR_IDENTITY_FILE`. Do not use the AKS client ID as the ACR identity.
+
+The job needs `id-token: write` and the ACR identity must trust its deployment
+environment in GitHub OIDC, including for GKE. Azure and Docker credentials are
+isolated in temporary directories; the caller's Kubernetes/Azure session is unchanged.
+`--dry-run` performs no marker writes or additional ACR/Docker login and does not
+require ACR identity metadata.
+
+After successful rollout, before events and Grafana annotations, the CLI rotates
+`deployed-test-aks-previous-2` to `-previous-3`, `-previous-1` to `-previous-2`,
+and `deployed-test-aks` to `-previous-1`, then sets `deployed-test-aks` to the
+deployed digest. Names follow the environment/provider. Missing history is skipped;
+deploying the same current digest does not rotate. Jobs/CronJobs are marked after
+Helm succeeds, without waiting for job completion.
+
+Workloads remain pinned to their build tag and digest. No images, build tags or
+legacy markers are deleted. Marker failures fail the CLI even though deployment
+may already have succeeded. Rotation is not atomic; serialize deployments per
+image repository/environment/provider. Workload UID/generation checks detect
+changes but do not replace a lock.
+
+This CLI option does not itself change the shared Deploy action or enable it in
+caller workflows; those integrations require a compatible CLI release.
+
 ## Scan
 
 ## Scan a container for vulnerabilities
