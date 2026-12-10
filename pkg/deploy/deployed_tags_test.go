@@ -2,7 +2,6 @@ package deploy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -236,33 +235,19 @@ func (registry *markerRegistry) run(
 		return "", nil
 	}
 
-	if name != "az" || !slices.Contains(args, auth.ElviaDefaultRuntimeSubscriptionID) {
-		registry.t.Fatalf("unexpected command %s %v", name, args)
+	registry.t.Fatalf("unexpected command %s %v", name, args)
+
+	return "", nil
+}
+
+func (registry *markerRegistry) manifestDigest(_ context.Context, repository, tag string) (string, bool, error) {
+	if repository != "core/demo-api" {
+		registry.t.Fatalf("unexpected repository %s", repository)
 	}
-
-	if slices.Contains(args, "show-tags") {
-		tags := make([]string, 0, len(registry.tags))
-		for tag := range registry.tags {
-			tags = append(tags, tag)
-		}
-
-		data, err := json.Marshal(tags)
-		if err != nil {
-			registry.t.Fatal(err)
-		}
-
-		return string(data), nil
-	}
-
-	image := args[slices.Index(args, "--image")+1]
-	tag := strings.Split(image, ":")[1]
 
 	digest, exists := registry.tags[tag]
-	if !exists {
-		return "", errors.New("unexpected missing source tag")
-	}
 
-	return digest, nil
+	return digest, exists, nil
 }
 
 func TestDeploymentMarkerRotation(t *testing.T) {
@@ -358,7 +343,7 @@ func TestDeploymentMarkerRotation(t *testing.T) {
 func testMarkers(registry *markerRegistry, marker string) *deploymentMarkers {
 	return &deploymentMarkers{
 		session: &acrTagSession{
-			run: registry.run, subscription: auth.ElviaDefaultRuntimeSubscriptionID,
+			run: registry.run, registry: registry, subscription: auth.ElviaDefaultRuntimeSubscriptionID,
 			env: []string{"AZURE_CONFIG_DIR=isolated", "DOCKER_CONFIG=isolated"},
 		},
 		repository: "core/demo-api", digest: markerDigest("d"), marker: marker,

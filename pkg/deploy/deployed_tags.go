@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/3lvia/cli/pkg/auth"
@@ -135,8 +136,6 @@ func tagCommandOperation(name string, args []string) string {
 	for _, operation := range []string{
 		"az login",
 		"az acr login",
-		"az acr repository show",
-		"az acr repository show-tags",
 		"docker login",
 		"docker buildx imagetools create",
 	} {
@@ -165,6 +164,7 @@ type acrTagSession struct {
 	env          []string
 	subscription string
 	run          tagCommandRunner
+	registry     manifestDigestReader
 }
 
 func (session *acrTagSession) acr(ctx context.Context, args ...string) (string, error) {
@@ -174,18 +174,17 @@ func (session *acrTagSession) acr(ctx context.Context, args ...string) (string, 
 	return session.run(ctx, session.env, "", "az", args...)
 }
 
-func (session *acrTagSession) digest(ctx context.Context, image string) (string, error) {
-	digest, err := session.acr(ctx, "repository", "show", "--name", deployedRegistry,
-		"--image", image, "--query", "digest", "--output", "tsv")
+func (session *acrTagSession) digest(ctx context.Context, repository, tag string) (string, bool, error) {
+	digest, found, err := session.registry.manifestDigest(ctx, repository, tag)
 	if err != nil {
-		return "", fmt.Errorf("could not resolve ACR digest for %s: %w", image, err)
+		return "", false, fmt.Errorf("could not resolve ACR digest for %s:%s: %w", repository, tag, err)
 	}
 
-	if !deployedDigestPattern.MatchString(digest) {
-		return "", fmt.Errorf("ACR returned an invalid digest for %s", image)
+	if found && !deployedDigestPattern.MatchString(digest) {
+		return "", false, fmt.Errorf("ACR returned an invalid digest for %s:%s", repository, tag)
 	}
 
-	return digest, nil
+	return digest, found, nil
 }
 
 func azureTagToken(ctx context.Context) (string, error) {
@@ -260,42 +259,49 @@ func newACRTagSession(
 			"DOCKER_CONFIG="+filepath.Join(directory, "docker")),
 		subscription: identity.SubscriptionID,
 		run:          run,
+		registry:     nil,
 	}
 
-	if err := session.login(ctx, identity); err != nil {
+	accessToken, err := session.login(ctx, identity)
+	if err != nil {
 		return nil, nil, errors.Join(err, cleanup())
 	}
+
+	session.registry = newACRRegistryClient(accessToken)
 
 	return session, cleanup, nil
 }
 
-func (session *acrTagSession) login(ctx context.Context, identity acrIdentity) error {
+func (session *acrTagSession) login(ctx context.Context, identity acrIdentity) (string, error) {
 	token, err := azureTagToken(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	_, err = session.run(ctx, session.env, "", "az", "login", "--service-principal",
 		"--username", identity.ClientID, "--tenant", identity.TenantID,
 		"--federated-token", token, "--output", "none")
 	if err != nil {
-		return fmt.Errorf("ACR service principal login failed: %w", err)
+		return "", fmt.Errorf("ACR service principal login failed: %w", err)
 	}
 
 	accessToken, err := session.acr(ctx, "login", "--name", deployedRegistry,
 		"--expose-token", "--query", "accessToken", "--output", "tsv")
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if accessToken == "" || strings.ContainsAny(accessToken, "\r\n") {
-		return errors.New("ACR returned an invalid login token")
+		return "", errors.New("ACR returned an invalid login token")
 	}
 
 	_, err = session.run(ctx, session.env, accessToken, "docker", "login", deployedRegistryHost,
 		"--username", "00000000-0000-0000-0000-000000000000", "--password-stdin")
+	if err != nil {
+		return "", err
+	}
 
-	return err
+	return accessToken, nil
 }
 
 type deploymentMarkers struct {
@@ -403,7 +409,13 @@ func prepareDeploymentMarkers(
 	}
 
 	if digest == "" {
-		digest, err = session.digest(ctx, imageRepository+":"+imageTag)
+		var found bool
+
+		digest, found, err = session.digest(ctx, imageRepository, imageTag)
+		if err == nil && !found {
+			err = fmt.Errorf("ACR has no image %s:%s", imageRepository, imageTag)
+		}
+
 		if err != nil {
 			return nil, nil, errors.Join(err, cleanup())
 		}
@@ -462,42 +474,60 @@ func (markers *deploymentMarkers) copyTag(ctx context.Context, digest, tag strin
 		return fmt.Errorf("could not copy deployment marker %s: %w", tag, err)
 	}
 
-	actual, err := markers.session.digest(ctx, markers.repository+":"+tag)
+	actual, found, err := markers.session.digest(ctx, markers.repository, tag)
 	if err != nil {
 		return err
 	}
 
-	if actual != digest {
+	if !found || actual != digest {
 		return fmt.Errorf("marker %s did not preserve the deployed digest", tag)
 	}
 
 	return nil
 }
 
+// lookupSources resolves the existing marker tags concurrently; missing tags are left out of the result.
+func (markers *deploymentMarkers) lookupSources(ctx context.Context, tags []string) (map[string]string, error) {
+	type lookup struct {
+		digest string
+		found  bool
+		err    error
+	}
+
+	results := make([]lookup, len(tags))
+
+	var group sync.WaitGroup
+
+	for index, tag := range tags {
+		group.Go(func() {
+			digest, found, err := markers.session.digest(ctx, markers.repository, tag)
+			results[index] = lookup{digest: digest, found: found, err: err}
+		})
+	}
+
+	group.Wait()
+
+	digests := make(map[string]string)
+
+	for index, result := range results {
+		if result.err != nil {
+			return nil, result.err
+		}
+
+		if result.found {
+			digests[tags[index]] = result.digest
+		}
+	}
+
+	return digests, nil
+}
+
 func (markers *deploymentMarkers) update(ctx context.Context) error {
-	output, err := markers.session.acr(ctx, "repository", "show-tags", "--name", deployedRegistry,
-		"--repository", markers.repository, "--output", "json")
+	sources := []string{markers.marker, markers.marker + "-previous-1"}
+
+	previous, err := markers.lookupSources(ctx, sources)
 	if err != nil {
 		return err
-	}
-
-	var tags []string
-	if err := json.Unmarshal([]byte(output), &tags); err != nil || tags == nil {
-		return errors.New("ACR did not return a tag list")
-	}
-
-	sources := []string{markers.marker, markers.marker + "-previous-1"}
-	previous := make(map[string]string)
-
-	for _, tag := range sources {
-		if slices.Contains(tags, tag) {
-			digest, err := markers.session.digest(ctx, markers.repository+":"+tag)
-			if err != nil {
-				return err
-			}
-
-			previous[tag] = digest
-		}
 	}
 
 	if previous[markers.marker] == markers.digest {
