@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os/exec"
@@ -18,7 +19,7 @@ import (
 )
 
 func Command() *cli.Command {
-	return &cli.Command{
+	cmd := &cli.Command{
 		Name:      "deploy",
 		Aliases:   []string{"d"},
 		Usage:     "Deploy an application to a one of Atlas' Kubernetes clusters.",
@@ -177,9 +178,13 @@ func Command() *cli.Command {
 		},
 		Action: Deploy,
 	}
+	cmd.Flags = append(cmd.Flags, deployedTagFlags()...)
+
+	return cmd
 }
 
-func Deploy(ctx context.Context, c *cli.Command) error {
+//nolint:nonamedreturns // Propagate deferred credential cleanup errors.
+func Deploy(ctx context.Context, c *cli.Command) (result error) {
 	if c.NArg() <= 0 {
 		cli.ShowSubcommandHelpAndExit(c, 1)
 	}
@@ -259,20 +264,32 @@ func Deploy(ctx context.Context, c *cli.Command) error {
 
 	useISSChart := runtimeCloudProvider == "iss"
 
-	imageDigest = deploymentImageDigest(
-		imageDigest,
-		c.Bool("resolve-image-digest"),
-		workloadType,
-		runtimeCloudProvider,
-		applicationName,
-		systemName,
-		helmValuesFile,
-		environment,
-		imageTag,
-		repositoryName,
-		commitHash,
-		useISSChart,
-	)
+	markers, cleanup, err := prepareDeploymentMarkers(ctx, c, applicationName, systemName, helmValuesFile,
+		environment, runtimeCloudProvider, workloadType, imageTag, imageDigest, repositoryName, commitHash)
+	if err != nil {
+		return cli.Exit(fmt.Errorf("could not prepare deployment markers before Helm deployment: %w", err), 1)
+	}
+	defer cleanupDeploymentMarkers(cleanup, &result)
+
+	if markers != nil {
+		imageDigest = markers.digest
+		imageTag = markers.helmImageTag
+	} else {
+		imageDigest = deploymentImageDigest(
+			imageDigest,
+			c.Bool("resolve-image-digest"),
+			workloadType,
+			runtimeCloudProvider,
+			applicationName,
+			systemName,
+			helmValuesFile,
+			environment,
+			imageTag,
+			repositoryName,
+			commitHash,
+			useISSChart,
+		)
+	}
 
 	if helmDeployOutput := retryWhileHelmReleaseLocked(
 		func() command.Output {
@@ -323,31 +340,20 @@ func Deploy(ctx context.Context, c *cli.Command) error {
 		return cli.Exit(fmt.Errorf("Failed to deploy Helm chart: %w", helmDeployOutput.Error), 1)
 	}
 
-	// Jobs and CronJobs do not have a rollout status.
-	if workloadType != "job" && workloadType != "cronjob" {
-		if kubectlRolloutStatusOutput := kubectlRolloutStatusCommand(
-			applicationName,
-			systemName,
-			workloadType,
-			nil,
-		); command.IsError(kubectlRolloutStatusOutput) {
-			return cli.Exit(kubectlRolloutStatusOutput.Error, 1)
+	if err := waitForDeploymentRollout(applicationName, systemName, workloadType); err != nil {
+		return cli.Exit(err, 1)
+	}
+
+	if markers != nil {
+		if err := markers.update(ctx); err != nil {
+			return cli.Exit(fmt.Errorf(
+				"deployment succeeded, but setting deployed tags failed (history may be partially rotated): %w", err,
+			), 1)
 		}
 	}
 
-	kubectlGetEventsOutput := kubectlGetEventsCommand(
-		systemName,
-		nil,
-	)
-	if command.IsError(kubectlGetEventsOutput) {
-		return cli.Exit(kubectlGetEventsOutput.Error, 1)
-	}
-
-	events := strings.SplitSeq(kubectlGetEventsOutput.Output, "\n")
-	for event := range events {
-		if strings.Contains(event, applicationName) {
-			log.Print(event)
-		}
+	if err := printDeploymentEvents(systemName, applicationName); err != nil {
+		return cli.Exit(err, 1)
 	}
 
 	if addDeploymentAnnotation && !dryRun {
@@ -367,6 +373,38 @@ func Deploy(ctx context.Context, c *cli.Command) error {
 			},
 		); err != nil {
 			return cli.Exit(fmt.Errorf("Failed to post Grafana annotation: %w", err), 1)
+		}
+	}
+
+	return nil
+}
+
+func cleanupDeploymentMarkers(cleanup func() error, result *error) {
+	if cleanup != nil {
+		if err := cleanup(); err != nil {
+			*result = cli.Exit(errors.Join(*result, fmt.Errorf("could not remove temporary ACR credentials: %w", err)), 1)
+		}
+	}
+}
+
+func waitForDeploymentRollout(applicationName, systemName, workloadType string) error {
+	// Jobs and CronJobs do not have a rollout status.
+	if workloadType == "job" || workloadType == "cronjob" {
+		return nil
+	}
+
+	return kubectlRolloutStatusCommand(applicationName, systemName, workloadType, nil).Error
+}
+
+func printDeploymentEvents(systemName, applicationName string) error {
+	output := kubectlGetEventsCommand(systemName, nil)
+	if command.IsError(output) {
+		return output.Error
+	}
+
+	for event := range strings.SplitSeq(output.Output, "\n") {
+		if strings.Contains(event, applicationName) {
+			log.Print(event)
 		}
 	}
 

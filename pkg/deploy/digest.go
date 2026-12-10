@@ -78,6 +78,7 @@ func resolveDeploymentImageDigest(
 		environment,
 		"deployment",
 		imageTag,
+		"",
 		repositoryName,
 		commitHash,
 		useISSChart,
@@ -134,20 +135,52 @@ func resolveDeploymentImageDigest(
 }
 
 type renderedWorkload struct {
-	Kind     string `yaml:"kind"`
+	Kind     string `json:"kind" yaml:"kind"`
 	Metadata struct {
-		Name string `yaml:"name"`
-	} `yaml:"metadata"`
+		Name       string `json:"name"       yaml:"name"`
+		UID        string `json:"uid"        yaml:"uid"`
+		Generation int64  `json:"generation" yaml:"generation"`
+	} `json:"metadata" yaml:"metadata"`
 	Spec struct {
-		Template struct {
+		Template    workloadPodTemplate `json:"template" yaml:"template"`
+		JobTemplate struct {
 			Spec struct {
-				Containers []struct {
-					Name  string `yaml:"name"`
-					Image string `yaml:"image"`
-				} `yaml:"containers"`
-			} `yaml:"spec"`
-		} `yaml:"template"`
-	} `yaml:"spec"`
+				Template workloadPodTemplate `json:"template" yaml:"template"`
+			} `json:"spec" yaml:"spec"`
+		} `json:"jobTemplate" yaml:"jobTemplate"`
+	} `json:"spec" yaml:"spec"`
+}
+
+type workloadPodTemplate struct {
+	Spec struct {
+		Containers []struct {
+			Name  string `json:"name"  yaml:"name"`
+			Image string `json:"image" yaml:"image"`
+		} `json:"containers" yaml:"containers"`
+	} `json:"spec" yaml:"spec"`
+}
+
+func (workload renderedWorkload) mainImage() (string, error) {
+	template := workload.Spec.Template
+	if workload.Kind == "CronJob" {
+		template = workload.Spec.JobTemplate.Spec.Template
+	}
+
+	var images []string
+
+	for _, container := range template.Spec.Containers {
+		if container.Name == workload.Metadata.Name {
+			images = append(images, container.Image)
+		}
+	}
+
+	if len(images) != 1 || images[0] == "" {
+		return "", fmt.Errorf(
+			"%s %q must have exactly one main container named after it", workload.Kind, workload.Metadata.Name,
+		)
+	}
+
+	return images[0], nil
 }
 
 // mainContainerImage returns the image of the Deployment's main container in rendered chart output.
@@ -171,13 +204,7 @@ func mainContainerImage(renderedManifests string) (string, error) {
 			continue
 		}
 
-		for _, container := range workload.Spec.Template.Spec.Containers {
-			if container.Name == workload.Metadata.Name {
-				return container.Image, nil
-			}
-		}
-
-		return "", fmt.Errorf("Deployment %q has no container named after it", workload.Metadata.Name)
+		return workload.mainImage()
 	}
 }
 

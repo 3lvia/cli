@@ -23,6 +23,20 @@ func TestCheckHelmInstalledCommand(t *testing.T) {
 	)
 }
 
+func TestHelmTemplateCommandWithDigest(t *testing.T) {
+	t.Parallel()
+
+	digest := "sha256:" + strings.Repeat("a", 64)
+
+	output := helmTemplateCommand(
+		"demo-api", "core", "values.yaml", "test", "deployment", "build-tag", digest,
+		"core", "commit", false, &command.RunOptions{DryRun: true},
+	)
+	if command.IsError(output) || !strings.Contains(output.CommandString, "--set-string image.digest="+digest) {
+		t.Fatalf("template must receive the digest used by helm upgrade: %+v", output)
+	}
+}
+
 func TestHelmDeployCommand1(t *testing.T) {
 	t.Setenv("GITHUB_ACTIONS", "false") // Reset GITHUB_ACTIONS env var so tests don't fail in GitHub Actions
 
@@ -440,6 +454,7 @@ func TestHelmTemplateCommand(t *testing.T) {
 		"dev",
 		"deployment",
 		"v12",
+		"",
 		"core",
 		"123456",
 		false,
