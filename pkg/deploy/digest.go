@@ -140,15 +140,15 @@ type renderedWorkload struct {
 		Name       string `json:"name"       yaml:"name"`
 		UID        string `json:"uid"        yaml:"uid"`
 		Generation int64  `json:"generation" yaml:"generation"`
-	} `yaml:"metadata" json:"metadata"`
+	} `json:"metadata" yaml:"metadata"`
 	Spec struct {
 		Template    workloadPodTemplate `json:"template" yaml:"template"`
 		JobTemplate struct {
 			Spec struct {
 				Template workloadPodTemplate `json:"template" yaml:"template"`
 			} `json:"spec" yaml:"spec"`
-		} `yaml:"jobTemplate" json:"jobTemplate"`
-	} `yaml:"spec" json:"spec"`
+		} `json:"jobTemplate" yaml:"jobTemplate"`
+	} `json:"spec" yaml:"spec"`
 }
 
 type workloadPodTemplate struct {
