@@ -120,12 +120,43 @@ func runTagCommand(ctx context.Context, env []string, input, name string, args .
 		cmd.Stdin = strings.NewReader(input)
 	}
 
+	started := time.Now()
 	output, err := cmd.Output()
+	logTagTiming(tagCommandOperation(name, args), started, err)
+
 	if err != nil {
 		return "", fmt.Errorf("%s command failed; output withheld to protect credentials: %w", name, err)
 	}
 
 	return strings.TrimSpace(string(output)), nil
+}
+
+func tagCommandOperation(name string, args []string) string {
+	for _, operation := range []string{
+		"az login",
+		"az acr login",
+		"az acr repository show",
+		"az acr repository show-tags",
+		"docker login",
+		"docker buildx imagetools create",
+	} {
+		parts := strings.Fields(operation)
+		if name == parts[0] && len(args) >= len(parts)-1 && slices.Equal(args[:len(parts)-1], parts[1:]) {
+			return operation
+		}
+	}
+
+	return "external command"
+}
+
+func logTagTiming(operation string, started time.Time, err error) {
+	status := "succeeded"
+	if err != nil {
+		status = "failed"
+	}
+
+	style.PrintInfo(fmt.Sprintf("Deployment tagging: %s %s in %.3fs.\n",
+		operation, status, time.Since(started).Seconds()))
 }
 
 type tagCommandRunner func(context.Context, []string, string, string, ...string) (string, error)
@@ -178,7 +209,11 @@ func azureTagToken(ctx context.Context) (string, error) {
 		},
 	}
 
-	return requestAzureTagToken(ctx, client, endpoint.String(), requestToken)
+	started := time.Now()
+	token, err := requestAzureTagToken(ctx, client, endpoint.String(), requestToken)
+	logTagTiming("GitHub OIDC token request", started, err)
+
+	return token, err
 }
 
 func requestAzureTagToken(ctx context.Context, client *http.Client, endpoint, requestToken string) (string, error) {
@@ -340,8 +375,11 @@ func prepareDeploymentMarkers(
 	}
 
 	render := func(tag, digest string) (string, error) {
+		started := time.Now()
 		rendered := helmTemplateCommand(application, namespace, values, environment, workload,
 			tag, digest, repository, commit, false, &command.RunOptions{Quiet: true})
+		logTagTiming("helm template", started, rendered.Error)
+
 		if command.IsError(rendered) {
 			return "", fmt.Errorf("could not render chart for deployment tagging: %w", rendered.Error)
 		}

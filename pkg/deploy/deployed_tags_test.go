@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -544,28 +545,69 @@ func TestACRLoginIsolationAndCleanup(t *testing.T) {
 }
 
 func TestTagCommandDoesNotExposeCredentials(t *testing.T) {
-	t.Parallel()
+	t.Setenv("NO_COLOR", "1")
 
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	output, err := runTagCommand(t.Context(), append(os.Environ(), "3LV_TAG_TEST_PROCESS=true"),
-		"stdin-secret", executable, "-test.run=^TestTagCommandProcess$", "argument-secret")
-	if err == nil || output != "" {
-		t.Fatalf("expected failure without output, got %q, %v", output, err)
+	logFile, err := os.CreateTemp(t.TempDir(), "timing")
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if strings.Contains(err.Error(), "secret") {
-		t.Fatal("subprocess failure disclosed credentials")
+	stdout := os.Stdout
+	os.Stdout = logFile
+
+	t.Cleanup(func() {
+		os.Stdout = stdout
+
+		if err := logFile.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	for _, mode := range []string{"success", "failure"} {
+		output, err := runTagCommand(t.Context(), append(os.Environ(), "3LV_TAG_TEST_PROCESS="+mode),
+			"stdin-secret", executable, "-test.run=^TestTagCommandProcess$", "argument-secret")
+		if (err != nil) != (mode == "failure") {
+			t.Fatalf("unexpected %s command result: %v", mode, err)
+		}
+
+		if err != nil && (output != "" || strings.Contains(err.Error(), "secret")) {
+			t.Fatal("subprocess failure disclosed credentials")
+		}
+
+		if err == nil && !strings.Contains(output, "stdout-secret") {
+			t.Fatal("successful command output was not preserved")
+		}
+	}
+
+	os.Stdout = stdout
+
+	logged, err := os.ReadFile(logFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	timing := regexp.MustCompile(`Deployment tagging: external command (succeeded|failed) in [0-9]+\.[0-9]{3}s\.`)
+
+	matches := timing.FindAllStringSubmatch(string(logged), -1)
+	if len(matches) != 2 || matches[0][1] != "succeeded" || matches[1][1] != "failed" {
+		t.Fatalf("expected success and failure durations, got %q", logged)
+	}
+
+	if strings.Contains(string(logged), "secret") || strings.Contains(string(logged), executable) {
+		t.Fatal("timing logs disclosed command arguments, output or executable path")
 	}
 }
 
 func TestTagCommandProcess(t *testing.T) {
 	t.Parallel()
 
-	if os.Getenv("3LV_TAG_TEST_PROCESS") != "true" {
+	mode := os.Getenv("3LV_TAG_TEST_PROCESS")
+	if mode == "" {
 		return
 	}
 
@@ -582,7 +624,9 @@ func TestTagCommandProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Fatal("argument-secret")
+	if mode != "success" {
+		t.Fatal("argument-secret")
+	}
 }
 
 func TestPinnedMarkerImageTag(t *testing.T) {

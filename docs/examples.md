@@ -93,6 +93,10 @@ isolated in temporary directories; the caller's Kubernetes/Azure session is unch
 `--dry-run` performs no marker writes or additional ACR/Docker login and does not
 require ACR identity metadata.
 
+When tagging is enabled, the CLI logs elapsed seconds and success/failure for each
+Azure/Docker command, Helm render and GitHub OIDC token request. Timing messages
+contain only fixed operation names, never command arguments, credentials or output.
+
 After successful rollout, before events and Grafana annotations, the CLI rotates
 `deployed-test-aks-previous-1` to `-previous-2`, and `deployed-test-aks` to
 `-previous-1`, then sets `deployed-test-aks` to the
