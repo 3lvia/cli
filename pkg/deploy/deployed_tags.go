@@ -40,7 +40,7 @@ func deployedTagFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{
 			Name: "set-deployed-tags",
-			Usage: "Keep deployed-<environment>-<provider> and three previous ACR digest markers after rollout. " +
+			Usage: "Keep deployed-<environment>-<provider> and two previous ACR digest markers after rollout. " +
 				"Requires separate ACR OIDC trust; failures fail the command.",
 			Sources: cli.EnvVars("3LV_SET_DEPLOYED_TAGS"),
 		},
@@ -264,10 +264,9 @@ func (session *acrTagSession) login(ctx context.Context, identity acrIdentity) e
 }
 
 type deploymentMarkers struct {
-	session                              *acrTagSession
-	application, namespace, workload     string
-	repository, digest, imageTag, marker string
-	helmImageTag                         string
+	session                    *acrTagSession
+	repository, digest, marker string
+	helmImageTag               string
 }
 
 func parseMarkerImage(image, imageTag, expectedDigest string) (string, string, error) {
@@ -378,8 +377,7 @@ func prepareDeploymentMarkers(
 	}
 
 	return &deploymentMarkers{
-		session: session, application: application, namespace: namespace, workload: workload,
-		repository: imageRepository, digest: digest, imageTag: imageTag,
+		session: session, repository: imageRepository, digest: digest,
 		marker:       "deployed-" + environment + "-" + provider,
 		helmImageTag: helmImageTag,
 	}, cleanup, nil
@@ -418,46 +416,6 @@ func pinnedMarkerImageTag(
 	return "", errors.New("Helm chart does not render the expected build tag and digest; refusing deployment tagging")
 }
 
-type markerWorkloadState struct {
-	image, uid string
-	generation int64
-}
-
-func (markers *deploymentMarkers) workloadState(ctx context.Context) (markerWorkloadState, error) {
-	// Inherit the caller's environment: kubelogin must use the AKS identity, not the ACR identity.
-	output, err := markers.session.run(ctx, nil, "", "kubectl", "get", markers.workload, markers.application,
-		"-n", markers.namespace, "-o", "json")
-	if err != nil {
-		return markerWorkloadState{}, err
-	}
-
-	var workload renderedWorkload
-	if err := json.Unmarshal([]byte(output), &workload); err != nil {
-		return markerWorkloadState{}, errors.New("could not parse deployed workload")
-	}
-
-	if !strings.EqualFold(workload.Kind, markers.workload) || workload.Metadata.Name != markers.application ||
-		workload.Metadata.UID == "" || workload.Metadata.Generation < 1 {
-		return markerWorkloadState{}, errors.New("deployed workload identity is missing or unexpected")
-	}
-
-	image, err := workload.mainImage()
-	if err != nil {
-		return markerWorkloadState{}, err
-	}
-
-	repository, digest, err := parseMarkerImage(image, markers.imageTag, markers.digest)
-	if err != nil {
-		return markerWorkloadState{}, err
-	}
-
-	if repository != markers.repository || digest != markers.digest || !strings.Contains(image, "@"+markers.digest) {
-		return markerWorkloadState{}, errors.New("deployed workload does not use the expected pinned ACR image")
-	}
-
-	return markerWorkloadState{image: image, uid: workload.Metadata.UID, generation: workload.Metadata.Generation}, nil
-}
-
 func (markers *deploymentMarkers) copyTag(ctx context.Context, digest, tag string) error {
 	_, err := markers.session.run(ctx, markers.session.env, "", "docker", "buildx", "imagetools", "create",
 		"--prefer-index=false", "--tag", deployedRegistryHost+"/"+markers.repository+":"+tag,
@@ -479,11 +437,6 @@ func (markers *deploymentMarkers) copyTag(ctx context.Context, digest, tag strin
 }
 
 func (markers *deploymentMarkers) update(ctx context.Context) error {
-	original, err := markers.workloadState(ctx)
-	if err != nil {
-		return err
-	}
-
 	output, err := markers.session.acr(ctx, "repository", "show-tags", "--name", deployedRegistry,
 		"--repository", markers.repository, "--output", "json")
 	if err != nil {
@@ -495,7 +448,7 @@ func (markers *deploymentMarkers) update(ctx context.Context) error {
 		return errors.New("ACR did not return a tag list")
 	}
 
-	sources := []string{markers.marker, markers.marker + "-previous-1", markers.marker + "-previous-2"}
+	sources := []string{markers.marker, markers.marker + "-previous-1"}
 	previous := make(map[string]string)
 
 	for _, tag := range sources {
@@ -515,22 +468,6 @@ func (markers *deploymentMarkers) update(ctx context.Context) error {
 		return nil
 	}
 
-	checkWorkload := func() error {
-		current, err := markers.workloadState(ctx)
-		if err != nil {
-			return err
-		}
-
-		if current != original {
-			return errors.New("workload changed while tagging; refusing to move deployment markers")
-		}
-
-		return nil
-	}
-	if err := checkWorkload(); err != nil {
-		return err
-	}
-
 	for index, source := range slices.Backward(sources) {
 		if digest, exists := previous[source]; exists {
 			if err := markers.copyTag(ctx, digest, fmt.Sprintf("%s-previous-%d", markers.marker, index+1)); err != nil {
@@ -539,16 +476,12 @@ func (markers *deploymentMarkers) update(ctx context.Context) error {
 		}
 	}
 
-	if err := checkWorkload(); err != nil {
-		return err
-	}
-
 	if err := markers.copyTag(ctx, markers.digest, markers.marker); err != nil {
 		return err
 	}
 
 	style.PrintInfo(fmt.Sprintf(
-		"Tagged %s:%s (three previous deployments retained).\n", markers.repository, markers.marker,
+		"Tagged %s:%s (two previous deployments retained).\n", markers.repository, markers.marker,
 	))
 
 	return nil

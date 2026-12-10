@@ -190,15 +190,11 @@ func TestMarkerWorkloadShapes(t *testing.T) {
 type markerCopy struct{ digest, tag string }
 
 type markerRegistry struct {
-	t                *testing.T
-	tags             map[string]string
-	copies           []markerCopy
-	workloadReads    int
-	changeAtRead     int
-	failCopy         string
-	corruptCopy      bool
-	unpinnedWorkload bool
-	wrongRepository  bool
+	t           *testing.T
+	tags        map[string]string
+	copies      []markerCopy
+	failCopy    string
+	corruptCopy bool
 }
 
 func (registry *markerRegistry) run(
@@ -211,28 +207,7 @@ func (registry *markerRegistry) run(
 	}
 
 	if name == "kubectl" {
-		if env != nil {
-			registry.t.Fatal("kubectl must inherit caller identity")
-		}
-
-		registry.workloadReads++
-
-		generation := 1
-		if registry.changeAtRead != 0 && registry.workloadReads >= registry.changeAtRead {
-			generation++
-		}
-
-		image := markerImage(markerDigest("d"))
-		if registry.unpinnedWorkload {
-			image = markerImage("")
-		}
-
-		if registry.wrongRepository {
-			image = strings.Replace(image, "core/demo-api", "another/repo", 1)
-		}
-
-		return fmt.Sprintf(`{"kind":"Deployment","metadata":{"name":"demo-api","uid":"uid-1","generation":%d},
-			"spec":{"template":{"spec":{"containers":[{"name":"demo-api","image":%q}]}}}}`, generation, image), nil
+		registry.t.Fatal("deployment marker rotation must not query Kubernetes")
 	}
 
 	if !slices.Contains(env, "AZURE_CONFIG_DIR=isolated") || !slices.Contains(env, "DOCKER_CONFIG=isolated") {
@@ -294,22 +269,21 @@ func TestDeploymentMarkerRotation(t *testing.T) {
 
 	marker := "deployed-test-gke"
 	for _, testCase := range []struct {
-		name         string
-		tags         map[string]string
-		want         []markerCopy
-		changeAtRead int
-		failCopy     string
-		corruptCopy  bool
-		wantError    bool
+		name        string
+		tags        map[string]string
+		want        []markerCopy
+		failCopy    string
+		corruptCopy bool
+		wantError   bool
 	}{
 		{
 			name: "first", tags: map[string]string{}, want: []markerCopy{{markerDigest("d"), marker}},
-			changeAtRead: 0, failCopy: "", corruptCopy: false, wantError: false,
+			failCopy: "", corruptCopy: false, wantError: false,
 		},
 		{
 			name: "one previous", tags: map[string]string{marker: markerDigest("a")},
-			want:         []markerCopy{{markerDigest("a"), marker + "-previous-1"}, {markerDigest("d"), marker}},
-			changeAtRead: 0, failCopy: "", corruptCopy: false, wantError: false,
+			want:     []markerCopy{{markerDigest("a"), marker + "-previous-1"}, {markerDigest("d"), marker}},
+			failCopy: "", corruptCopy: false, wantError: false,
 		},
 		{
 			name: "full", tags: map[string]string{
@@ -318,50 +292,45 @@ func TestDeploymentMarkerRotation(t *testing.T) {
 				"deployed-test-aks": markerDigest("e"),
 			},
 			want: []markerCopy{
-				{markerDigest("a"), marker + "-previous-3"},
 				{markerDigest("b"), marker + "-previous-2"},
 				{markerDigest("c"), marker + "-previous-1"},
 				{markerDigest("d"), marker},
 			},
-			changeAtRead: 0, failCopy: "", corruptCopy: false, wantError: false,
+			failCopy: "", corruptCopy: false, wantError: false,
 		},
 		{
 			name: "same digest", tags: map[string]string{marker: markerDigest("d")}, want: nil,
-			changeAtRead: 0, failCopy: "", corruptCopy: false, wantError: false,
+			failCopy: "", corruptCopy: false, wantError: false,
 		},
 		{
-			name: "missing history", tags: map[string]string{marker + "-previous-2": markerDigest("a")},
-			want:         []markerCopy{{markerDigest("a"), marker + "-previous-3"}, {markerDigest("d"), marker}},
-			changeAtRead: 0, failCopy: "", corruptCopy: false, wantError: false,
+			name: "missing current", tags: map[string]string{marker + "-previous-1": markerDigest("a")},
+			want:     []markerCopy{{markerDigest("a"), marker + "-previous-2"}, {markerDigest("d"), marker}},
+			failCopy: "", corruptCopy: false, wantError: false,
 		},
 		{
-			name: "changed before rotation", tags: map[string]string{marker: markerDigest("a")},
-			want: nil, changeAtRead: 2, failCopy: "", corruptCopy: false, wantError: true,
-		},
-		{
-			name: "changed before current", tags: map[string]string{marker: markerDigest("a")}, changeAtRead: 3,
-			want: []markerCopy{{markerDigest("a"), marker + "-previous-1"}}, failCopy: "", corruptCopy: false, wantError: true,
+			name: "old history is not read or moved", tags: map[string]string{
+				marker + "-previous-2": "sha256:unused", marker + "-previous-3": markerDigest("0"),
+			},
+			want: []markerCopy{{markerDigest("d"), marker}}, failCopy: "", corruptCopy: false, wantError: false,
 		},
 		{
 			name: "copy failure", tags: map[string]string{marker: markerDigest("a")},
-			failCopy: marker + "-previous-1", want: nil, changeAtRead: 0, corruptCopy: false, wantError: true,
+			failCopy: marker + "-previous-1", want: nil, corruptCopy: false, wantError: true,
 		},
 		{
 			name: "digest not preserved", tags: map[string]string{}, corruptCopy: true,
-			want: []markerCopy{{markerDigest("d"), marker}}, changeAtRead: 0, failCopy: "", wantError: true,
+			want: []markerCopy{{markerDigest("d"), marker}}, failCopy: "", wantError: true,
 		},
 		{
 			name: "invalid source digest", tags: map[string]string{marker: "sha256:bad"},
-			want: nil, changeAtRead: 0, failCopy: "", corruptCopy: false, wantError: true,
+			want: nil, failCopy: "", corruptCopy: false, wantError: true,
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
 			registry := &markerRegistry{
-				t: t, tags: testCase.tags, changeAtRead: testCase.changeAtRead,
-				failCopy: testCase.failCopy, corruptCopy: testCase.corruptCopy, copies: nil, workloadReads: 0,
-				unpinnedWorkload: false, wrongRepository: false,
+				t: t, tags: testCase.tags, failCopy: testCase.failCopy, corruptCopy: testCase.corruptCopy, copies: nil,
 			}
 			markers := testMarkers(registry, marker)
 
@@ -377,6 +346,10 @@ func TestDeploymentMarkerRotation(t *testing.T) {
 			if digest, exists := registry.tags["deployed-test-aks"]; exists && digest != markerDigest("e") {
 				t.Fatal("changed another provider's marker")
 			}
+
+			if digest, exists := registry.tags[marker+"-previous-3"]; exists && digest != markerDigest("0") {
+				t.Fatal("changed an unmanaged previous-3 marker")
+			}
 		})
 	}
 }
@@ -387,29 +360,8 @@ func testMarkers(registry *markerRegistry, marker string) *deploymentMarkers {
 			run: registry.run, subscription: auth.ElviaDefaultRuntimeSubscriptionID,
 			env: []string{"AZURE_CONFIG_DIR=isolated", "DOCKER_CONFIG=isolated"},
 		},
-		application: "demo-api", namespace: "core", workload: "deployment",
-		repository: "core/demo-api", digest: markerDigest("d"), imageTag: markerBuildTag, marker: marker,
+		repository: "core/demo-api", digest: markerDigest("d"), marker: marker,
 		helmImageTag: markerBuildTag,
-	}
-}
-
-func TestMarkerRejectsUnexpectedWorkloadBeforeWrites(t *testing.T) {
-	t.Parallel()
-
-	for _, unpinned := range []bool{false, true} {
-		registry := &markerRegistry{
-			t: t, tags: map[string]string{}, unpinnedWorkload: unpinned, wrongRepository: !unpinned,
-			copies: nil, workloadReads: 0, changeAtRead: 0, failCopy: "", corruptCopy: false,
-		}
-
-		markers := testMarkers(registry, "deployed-test-aks")
-		if err := markers.update(t.Context()); err == nil {
-			t.Fatal("accepted unexpected workload image")
-		}
-
-		if len(registry.copies) != 0 {
-			t.Fatal("wrote tags for unexpected workload")
-		}
 	}
 }
 
