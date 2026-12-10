@@ -210,34 +210,32 @@ func (registry *markerRegistry) run(
 		registry.t.Fatal("deployment marker rotation must not query Kubernetes")
 	}
 
-	if !slices.Contains(env, "AZURE_CONFIG_DIR=isolated") || !slices.Contains(env, "DOCKER_CONFIG=isolated") {
+	if !slices.Contains(env, "AZURE_CONFIG_DIR=isolated") {
 		registry.t.Fatal("registry commands must use isolated credentials")
-	}
-
-	if name == "docker" {
-		tag := strings.Split(args[5], ":")[1]
-		if tag == registry.failCopy {
-			return "", errors.New("copy failed")
-		}
-
-		digest := strings.Split(args[6], "@")[1]
-		if !reflect.DeepEqual(args[:4], []string{"buildx", "imagetools", "create", "--prefer-index=false"}) {
-			registry.t.Fatalf("unexpected copy command %v", args)
-		}
-
-		registry.copies = append(registry.copies, markerCopy{digest: digest, tag: tag})
-
-		registry.tags[tag] = digest
-		if registry.corruptCopy {
-			registry.tags[tag] = markerDigest("f")
-		}
-
-		return "", nil
 	}
 
 	registry.t.Fatalf("unexpected command %s %v", name, args)
 
 	return "", nil
+}
+
+func (registry *markerRegistry) tagManifest(_ context.Context, repository, digest, tag string) error {
+	if repository != "core/demo-api" {
+		registry.t.Fatalf("unexpected repository %s", repository)
+	}
+
+	if tag == registry.failCopy {
+		return errors.New("copy failed")
+	}
+
+	registry.copies = append(registry.copies, markerCopy{digest: digest, tag: tag})
+
+	registry.tags[tag] = digest
+	if registry.corruptCopy {
+		registry.tags[tag] = markerDigest("f")
+	}
+
+	return nil
 }
 
 func (registry *markerRegistry) manifestDigest(_ context.Context, repository, tag string) (string, bool, error) {
@@ -344,7 +342,7 @@ func testMarkers(registry *markerRegistry, marker string) *deploymentMarkers {
 	return &deploymentMarkers{
 		session: &acrTagSession{
 			run: registry.run, registry: registry, subscription: auth.ElviaDefaultRuntimeSubscriptionID,
-			env: []string{"AZURE_CONFIG_DIR=isolated", "DOCKER_CONFIG=isolated"},
+			env: []string{"AZURE_CONFIG_DIR=isolated"},
 		},
 		repository: "core/demo-api", digest: markerDigest("d"), marker: marker,
 		helmImageTag: markerBuildTag,
@@ -473,17 +471,12 @@ func TestACRLoginIsolationAndCleanup(t *testing.T) {
 			}
 		}
 
-		if isolatedDirectory == "" ||
-			!slices.Contains(env, "DOCKER_CONFIG="+filepath.Join(isolatedDirectory, "docker")) {
-			t.Fatal("login did not use isolated Azure/Docker configuration")
+		if isolatedDirectory == "" {
+			t.Fatal("login did not use isolated Azure configuration")
 		}
 
 		if name == "docker" {
-			if input != "acr-secret" || !slices.Contains(args, "--password-stdin") || slices.Contains(args, input) {
-				t.Fatal("Docker credentials must be supplied via stdin")
-			}
-
-			return "", nil
+			t.Fatal("registry access must not need Docker")
 		}
 
 		if input != "" {
@@ -512,7 +505,7 @@ func TestACRLoginIsolationAndCleanup(t *testing.T) {
 	}()
 
 	if session.subscription != identity.SubscriptionID ||
-		!reflect.DeepEqual(calls, []string{"az login", "az acr", "docker login"}) {
+		!reflect.DeepEqual(calls, []string{"az login", "az acr"}) {
 		t.Fatalf("unexpected authentication sequence: %v", calls)
 	}
 

@@ -88,13 +88,14 @@ production runtime subscription containing ACR. All four ACR options also accept
 `3LV_ACR_IDENTITY_FILE`. Do not use the AKS client ID as the ACR identity.
 
 The job needs `id-token: write` and the ACR identity must trust its deployment
-environment in GitHub OIDC, including for GKE. Azure and Docker credentials are
-isolated in temporary directories; the caller's Kubernetes/Azure session is unchanged.
-`--dry-run` performs no marker writes or additional ACR/Docker login and does not
+environment in GitHub OIDC, including for GKE. The Azure session is
+isolated in a temporary directory; the caller's Kubernetes/Azure session is unchanged.
+Markers are read and written directly against the registry API, so tagging needs no Docker.
+`--dry-run` performs no marker writes or additional ACR login and does not
 require ACR identity metadata.
 
 When tagging is enabled, the CLI logs elapsed seconds and success/failure for each
-Azure/Docker command, Helm render and GitHub OIDC token request. Timing messages
+Azure CLI command, registry request, Helm render and GitHub OIDC token request. Timing messages
 contain only fixed operation names, never command arguments, credentials or output.
 
 After successful rollout, before events and Grafana annotations, the CLI rotates

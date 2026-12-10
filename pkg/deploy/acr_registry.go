@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,9 +20,13 @@ const registryManifestAccept = "application/vnd.oci.image.index.v1+json," +
 	"application/vnd.docker.distribution.manifest.list.v2+json," +
 	"application/vnd.docker.distribution.manifest.v2+json"
 
-type manifestDigestReader interface {
+const maxManifestBytes = 4 * 1024 * 1024
+
+type registryAPI interface {
 	// manifestDigest returns the digest a tag points to, and false when the tag does not exist.
 	manifestDigest(ctx context.Context, repository, tag string) (string, bool, error)
+	// tagManifest points tag at the existing manifest with the given digest, byte for byte.
+	tagManifest(ctx context.Context, repository, digest, tag string) error
 }
 
 type acrRegistryClient struct {
@@ -50,18 +55,19 @@ func newACRRegistryClient(refreshToken string) *acrRegistryClient {
 	}
 }
 
-func (registry *acrRegistryClient) pullToken(ctx context.Context, repository string) (string, error) {
+func (registry *acrRegistryClient) token(ctx context.Context, repository, actions string) (string, error) {
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
 
-	if token, exists := registry.tokens[repository]; exists {
+	scope := "repository:" + repository + ":" + actions
+	if token, exists := registry.tokens[scope]; exists {
 		return token, nil
 	}
 
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"service":       {registry.service},
-		"scope":         {"repository:" + repository + ":pull"},
+		"scope":         {scope},
 		"refresh_token": {registry.refreshToken},
 	}
 
@@ -73,7 +79,7 @@ func (registry *acrRegistryClient) pullToken(ctx context.Context, repository str
 		return "", err
 	}
 
-	registry.tokens[repository] = token
+	registry.tokens[scope] = token
 
 	return token, nil
 }
@@ -121,11 +127,11 @@ func (registry *acrRegistryClient) manifestDigest(
 func (registry *acrRegistryClient) headManifest(
 	ctx context.Context, repository, tag string,
 ) (string, bool, error) {
-	if strings.Contains(repository, "..") || strings.HasPrefix(repository, "/") || tag == "" {
-		return "", false, fmt.Errorf("invalid ACR reference %s:%s", repository, tag)
+	if err := validateRegistryReference(repository, tag); err != nil {
+		return "", false, err
 	}
 
-	token, err := registry.pullToken(ctx, repository)
+	token, err := registry.token(ctx, repository, "pull")
 	if err != nil {
 		return "", false, err
 	}
@@ -154,4 +160,91 @@ func (registry *acrRegistryClient) headManifest(
 		return "", false, fmt.Errorf("ACR manifest lookup for %s:%s failed (HTTP %d)",
 			repository, tag, response.StatusCode)
 	}
+}
+
+func validateRegistryReference(repository, tag string) error {
+	if strings.Contains(repository, "..") || strings.HasPrefix(repository, "/") || tag == "" {
+		return fmt.Errorf("invalid ACR reference %s:%s", repository, tag)
+	}
+
+	return nil
+}
+
+func (registry *acrRegistryClient) tagManifest(ctx context.Context, repository, digest, tag string) error {
+	started := time.Now()
+	err := registry.putManifest(ctx, repository, digest, tag)
+	logTagTiming("ACR registry manifest tag", started, err)
+
+	return err
+}
+
+// The manifest is copied as raw bytes: re-encoding would change its digest.
+func (registry *acrRegistryClient) putManifest(ctx context.Context, repository, digest, tag string) error {
+	if err := validateRegistryReference(repository, tag); err != nil {
+		return err
+	}
+
+	if !deployedDigestPattern.MatchString(digest) {
+		return errors.New("invalid manifest digest")
+	}
+
+	token, err := registry.token(ctx, repository, "pull,push")
+	if err != nil {
+		return err
+	}
+
+	manifestURL := registry.baseURL + "/v2/" + repository + "/manifests/"
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL+digest, nil)
+	if err != nil {
+		return errors.New("could not create ACR manifest request")
+	}
+
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Accept", registryManifestAccept)
+
+	response, err := registry.client.Do(request)
+	if err != nil {
+		return fmt.Errorf("could not read manifest %s from ACR", digest)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("ACR manifest read for %s failed (HTTP %d)", digest, response.StatusCode)
+	}
+
+	manifest, err := io.ReadAll(io.LimitReader(response.Body, maxManifestBytes+1))
+	if err != nil || len(manifest) > maxManifestBytes {
+		return fmt.Errorf("could not read manifest %s from ACR within the size limit", digest)
+	}
+
+	contentType := response.Header.Get("Content-Type")
+	if contentType == "" || strings.ContainsAny(contentType, "\r\n") {
+		return fmt.Errorf("ACR returned no media type for manifest %s", digest)
+	}
+
+	put, err := http.NewRequestWithContext(ctx, http.MethodPut, manifestURL+url.PathEscape(tag),
+		bytes.NewReader(manifest))
+	if err != nil {
+		return errors.New("could not create ACR manifest request")
+	}
+
+	put.Header.Set("Authorization", "Bearer "+token)
+	put.Header.Set("Content-Type", contentType)
+
+	written, err := registry.client.Do(put)
+	if err != nil {
+		return fmt.Errorf("could not write tag %s to ACR", tag)
+	}
+	defer written.Body.Close()
+
+	if written.StatusCode != http.StatusCreated && written.StatusCode != http.StatusOK {
+		return fmt.Errorf("ACR tag write for %s failed (HTTP %d)", tag, written.StatusCode)
+	}
+
+	if actual := written.Header.Get("Docker-Content-Digest"); actual != digest {
+		return fmt.Errorf("ACR stored tag %s with an unexpected digest", tag)
+	}
+
+	return nil
 }

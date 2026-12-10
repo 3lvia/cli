@@ -136,8 +136,6 @@ func tagCommandOperation(name string, args []string) string {
 	for _, operation := range []string{
 		"az login",
 		"az acr login",
-		"docker login",
-		"docker buildx imagetools create",
 	} {
 		parts := strings.Fields(operation)
 		if name == parts[0] && len(args) >= len(parts)-1 && slices.Equal(args[:len(parts)-1], parts[1:]) {
@@ -164,7 +162,7 @@ type acrTagSession struct {
 	env          []string
 	subscription string
 	run          tagCommandRunner
-	registry     manifestDigestReader
+	registry     registryAPI
 }
 
 func (session *acrTagSession) acr(ctx context.Context, args ...string) (string, error) {
@@ -254,9 +252,7 @@ func newACRTagSession(
 
 	cleanup := func() error { return os.RemoveAll(directory) }
 	session := &acrTagSession{
-		env: append(os.Environ(),
-			"AZURE_CONFIG_DIR="+filepath.Join(directory, "azure"),
-			"DOCKER_CONFIG="+filepath.Join(directory, "docker")),
+		env:          append(os.Environ(), "AZURE_CONFIG_DIR="+filepath.Join(directory, "azure")),
 		subscription: identity.SubscriptionID,
 		run:          run,
 		registry:     nil,
@@ -293,12 +289,6 @@ func (session *acrTagSession) login(ctx context.Context, identity acrIdentity) (
 
 	if accessToken == "" || strings.ContainsAny(accessToken, "\r\n") {
 		return "", errors.New("ACR returned an invalid login token")
-	}
-
-	_, err = session.run(ctx, session.env, accessToken, "docker", "login", deployedRegistryHost,
-		"--username", "00000000-0000-0000-0000-000000000000", "--password-stdin")
-	if err != nil {
-		return "", err
 	}
 
 	return accessToken, nil
@@ -369,7 +359,7 @@ func prepareDeploymentMarkers(
 		return nil, nil, errors.New("--set-deployed-tags supports only AKS/GKE with Elvia ACR")
 	}
 
-	// A dry-run must not require deployment credentials or log in to ACR/Docker.
+	// A dry-run must not require deployment credentials or log in to ACR.
 	if c.Bool("dry-run") {
 		return nil, nil, nil
 	}
@@ -467,9 +457,7 @@ func pinnedMarkerImageTag(
 }
 
 func (markers *deploymentMarkers) copyTag(ctx context.Context, digest, tag string) error {
-	_, err := markers.session.run(ctx, markers.session.env, "", "docker", "buildx", "imagetools", "create",
-		"--prefer-index=false", "--tag", deployedRegistryHost+"/"+markers.repository+":"+tag,
-		deployedRegistryHost+"/"+markers.repository+"@"+digest)
+	err := markers.session.registry.tagManifest(ctx, markers.repository, digest, tag)
 	if err != nil {
 		return fmt.Errorf("could not copy deployment marker %s: %w", tag, err)
 	}

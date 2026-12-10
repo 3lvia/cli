@@ -1,8 +1,10 @@
 package deploy
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -66,6 +68,83 @@ func TestACRRegistryManifestDigest(t *testing.T) {
 
 	if _, _, err = registry.manifestDigest(t.Context(), "core/../x", "current"); err == nil {
 		t.Fatal("path traversal in repository must be rejected")
+	}
+}
+
+func TestACRRegistryTagManifest(t *testing.T) {
+	t.Parallel()
+
+	const manifest = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}`
+
+	var (
+		scopes   []string
+		put      string
+		mismatch atomic.Bool
+	)
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch {
+		case request.URL.Path == "/oauth2/token":
+			if err := request.ParseForm(); err != nil {
+				t.Error(err)
+			}
+
+			scopes = append(scopes, request.PostForm.Get("scope"))
+
+			if _, err := writer.Write([]byte(`{"access_token":"push-token"}`)); err != nil {
+				t.Error(err)
+			}
+		case request.Method == http.MethodGet && request.URL.Path == "/v2/core/demo-api/manifests/"+markerDigest("a"):
+			writer.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+
+			if _, err := writer.Write([]byte(manifest)); err != nil {
+				t.Error(err)
+			}
+		case request.Method == http.MethodPut && request.URL.Path == "/v2/core/demo-api/manifests/marker":
+			body, err := io.ReadAll(request.Body)
+			if err != nil {
+				t.Error(err)
+			}
+
+			put = request.Header.Get("Content-Type") + "|" + string(body)
+
+			if mismatch.Load() {
+				writer.Header().Set("Docker-Content-Digest", markerDigest("b"))
+			} else {
+				writer.Header().Set("Docker-Content-Digest", markerDigest("a"))
+			}
+
+			writer.WriteHeader(http.StatusCreated)
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	registry := newACRRegistryClient("refresh-secret")
+	registry.baseURL = server.URL
+	registry.client = server.Client()
+
+	if err := registry.tagManifest(t.Context(), "core/demo-api", markerDigest("a"), "marker"); err != nil {
+		t.Fatal(err)
+	}
+
+	if put != "application/vnd.oci.image.index.v1+json|"+manifest {
+		t.Fatalf("manifest was not copied byte for byte: %q", put)
+	}
+
+	if !slices.Equal(scopes, []string{"repository:core/demo-api:pull,push"}) {
+		t.Fatalf("unexpected token scopes %v", scopes)
+	}
+
+	mismatch.Store(true)
+
+	if err := registry.tagManifest(t.Context(), "core/demo-api", markerDigest("a"), "marker"); err == nil {
+		t.Fatal("a digest mismatch after the write must fail")
+	}
+
+	if err := registry.tagManifest(t.Context(), "core/demo-api", "sha256:bad", "marker"); err == nil {
+		t.Fatal("an invalid digest must be rejected")
 	}
 }
 
