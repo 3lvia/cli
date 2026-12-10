@@ -41,7 +41,7 @@ func deployedTagFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{
 			Name: "set-deployed-tags",
-			Usage: "Keep deployed-<environment>-<provider> and two previous ACR digest markers after rollout. " +
+			Usage: "Keep deployed-<environment>-<provider> and three previous ACR digest markers after rollout. " +
 				"Requires separate ACR OIDC trust; failures fail the command.",
 			Sources: cli.EnvVars("3LV_SET_DEPLOYED_TAGS"),
 		},
@@ -511,7 +511,7 @@ func (markers *deploymentMarkers) lookupSources(ctx context.Context, tags []stri
 }
 
 func (markers *deploymentMarkers) update(ctx context.Context) error {
-	sources := []string{markers.marker, markers.marker + "-previous-1"}
+	sources := []string{markers.marker, markers.marker + "-previous-1", markers.marker + "-previous-2"}
 
 	previous, err := markers.lookupSources(ctx, sources)
 	if err != nil {
@@ -537,7 +537,7 @@ func (markers *deploymentMarkers) update(ctx context.Context) error {
 	}
 
 	style.PrintInfo(fmt.Sprintf(
-		"Tagged %s:%s (two previous deployments retained).\n", markers.repository, markers.marker,
+		"Tagged %s:%s (three previous deployments retained).\n", markers.repository, markers.marker,
 	))
 
 	return nil

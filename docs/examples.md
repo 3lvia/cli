@@ -99,14 +99,14 @@ Azure CLI command, registry request, Helm render and GitHub OIDC token request. 
 contain only fixed operation names, never command arguments, credentials or output.
 
 After successful rollout, before events and Grafana annotations, the CLI rotates
-`deployed-test-aks-previous-1` to `-previous-2`, and `deployed-test-aks` to
-`-previous-1`, then sets `deployed-test-aks` to the
+`deployed-test-aks-previous-2` to `-previous-3`, `-previous-1` to `-previous-2`, and
+`deployed-test-aks` to `-previous-1`, then sets `deployed-test-aks` to the
 deployed digest. Names follow the environment/provider. Missing history is skipped;
 deploying the same current digest does not rotate. Jobs/CronJobs are marked after
 Helm succeeds, without waiting for job completion.
 
 Workloads remain pinned to their build tag and digest. No images, build tags or
-legacy markers are deleted. Existing `-previous-3` markers are left unchanged,
+legacy markers are deleted. Existing `-previous-4` and older markers are left unchanged,
 but are no longer maintained. Marker failures fail the CLI even though deployment
 may already have succeeded. Rotation is not atomic; serialize deployments per
 image repository/environment/provider. Tagging uses the validated chart image and

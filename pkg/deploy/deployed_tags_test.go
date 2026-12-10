@@ -272,10 +272,12 @@ func TestDeploymentMarkerRotation(t *testing.T) {
 		{
 			name: "full", tags: map[string]string{
 				marker: markerDigest("c"), marker + "-previous-1": markerDigest("b"),
-				marker + "-previous-2": markerDigest("a"), marker + "-previous-3": markerDigest("0"),
-				"deployed-test-aks": markerDigest("e"),
+				marker + "-previous-2": markerDigest("a"), marker + "-previous-3": markerDigest("9"),
+				marker + "-previous-4": markerDigest("0"),
+				"deployed-test-aks":    markerDigest("e"),
 			},
 			want: []markerCopy{
+				{markerDigest("a"), marker + "-previous-3"},
 				{markerDigest("b"), marker + "-previous-2"},
 				{markerDigest("c"), marker + "-previous-1"},
 				{markerDigest("d"), marker},
@@ -292,8 +294,8 @@ func TestDeploymentMarkerRotation(t *testing.T) {
 			failCopy: "", corruptCopy: false, wantError: false,
 		},
 		{
-			name: "old history is not read or moved", tags: map[string]string{
-				marker + "-previous-2": "sha256:unused", marker + "-previous-3": markerDigest("0"),
+			name: "oldest history is not read or moved", tags: map[string]string{
+				marker + "-previous-3": "sha256:unused", marker + "-previous-4": markerDigest("0"),
 			},
 			want: []markerCopy{{markerDigest("d"), marker}}, failCopy: "", corruptCopy: false, wantError: false,
 		},
@@ -331,8 +333,8 @@ func TestDeploymentMarkerRotation(t *testing.T) {
 				t.Fatal("changed another provider's marker")
 			}
 
-			if digest, exists := registry.tags[marker+"-previous-3"]; exists && digest != markerDigest("0") {
-				t.Fatal("changed an unmanaged previous-3 marker")
+			if digest, exists := registry.tags[marker+"-previous-4"]; exists && digest != markerDigest("0") {
+				t.Fatal("changed an unmanaged previous-4 marker")
 			}
 		})
 	}
