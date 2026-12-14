@@ -33,7 +33,7 @@ const (
 var (
 	deployedDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	deployedImagePattern  = regexp.MustCompile(`^` + regexp.QuoteMeta(deployedRegistryHost) +
-		`/([a-z0-9][a-z0-9._/-]*):([0-9a-f]{40}-[0-9]+)(?:@(sha256:[0-9a-f]{64}))?$`)
+		`/([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9_][A-Za-z0-9._-]{0,127})(?:@(sha256:[0-9a-f]{64}))?$`)
 	deployedUUIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
@@ -304,7 +304,7 @@ func parseMarkerImage(image, imageTag, expectedDigest string) (string, string, e
 	match := deployedImagePattern.FindStringSubmatch(image)
 	if match == nil {
 		return "", "", errors.New("deployment tagging requires an Elvia ACR image " +
-			"repository:<full-commit-SHA>-<run-number> with an optional @sha256:<digest>")
+			"repository:<tag> with an optional @sha256:<digest>")
 	}
 
 	if match[2] != imageTag {

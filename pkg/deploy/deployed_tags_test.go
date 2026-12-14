@@ -128,6 +128,8 @@ func TestMarkerImageValidation(t *testing.T) {
 		wantError                bool
 	}{
 		{name: "tag lookup", image: markerImage(""), tag: markerBuildTag, digest: "", wantError: false},
+		{name: "environment suffix tag", image: strings.Replace(markerImage(""), markerBuildTag, markerBuildTag+"-dev", 1), tag: markerBuildTag + "-dev", digest: "", wantError: false},
+		{name: "release tag", image: strings.Replace(markerImage(""), markerBuildTag, "v1.2.3", 1), tag: "v1.2.3", digest: "", wantError: false},
 		{name: "pinned", image: markerImage(digest), tag: markerBuildTag, digest: digest, wantError: false},
 		{name: "explicit digest", image: markerImage(""), tag: markerBuildTag, digest: digest, wantError: false},
 		{
