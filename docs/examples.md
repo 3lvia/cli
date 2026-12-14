@@ -71,8 +71,9 @@ In GitHub Actions, add these options to the usual `3lv deploy` arguments:
 
 `--set-deployed-tags` defaults to `false` (`3LV_SET_DEPLOYED_TAGS`). With it disabled,
 no additional ACR identity, metadata or registry writes are required.
-It supports AKS/GKE and `containerregistryelvia.azurecr.io` only, with build tags
-`<full-commit-SHA>-<run-number>`. The rendered main container determines the image repository.
+It supports AKS/GKE and `containerregistryelvia.azurecr.io` only. The image tag can be the build tag
+`<full-commit-SHA>-<run-number>` or any additional tag (e.g. `<sha>-<run>-dev` or a release tag); the markers
+are set on the digest of that tag, in addition to the tag itself. The rendered main container determines the image repository.
 Before Helm deployment, the CLI requires a valid digest: either `--image-digest`,
 the digest already in the rendered image, or a successful lookup using the separate ACR identity.
 This strict lookup applies even with `--resolve-image-digest=false`.
